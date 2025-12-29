@@ -1,0 +1,12 @@
+"""
+WSGI config for power_network project.
+"""
+
+import os
+
+from django.core.wsgi import get_wsgi_application
+
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'power_network.settings')
+
+application = get_wsgi_application()
+

@@ -1,0 +1,248 @@
+{% extends 'base.html' %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" 
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" 
+      crossorigin=""/>
+{% endblock %}
+
+{% block content %}
+<div class="controls">
+    <label for="colorBy">Раскраска по:</label>
+    <select id="colorBy" aria-label="Выбор критерия раскраски линий">
+        <option value="voltage">Напряжение</option>
+        <option value="condition">Техническое состояние</option>
+        <option value="maintenance">Дата обслуживания</option>
+    </select>
+    <span id="linesCount" style="margin-left: auto; color: #666; font-size: 0.9rem;">
+        Всего линий: {{ total_lines }}
+    </span>
+</div>
+
+<div id="map"></div>
+<div id="infoPanel" class="info-panel"></div>
+<div id="legend" class="legend"></div>
+<div id="loading" class="loading" style="display: none;">Загрузка данных...</div>
+<div id="error" class="error" style="display: none;"></div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+        crossorigin=""></script>
+
+<script>
+(function() {
+    'use strict';
+    
+    const MAP_CONFIG = {
+        center: [55.7558, 37.6173],
+        zoom: 10,
+        tileLayer: {
+            url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+            attribution: '© OpenStreetMap contributors',
+            maxZoom: 19
+        }
+    };
+    
+    const COLOR_SCHEMES = {
+        voltage: {
+            110: '#ff0000',
+            220: '#ff8800',
+            330: '#ffff00',
+            500: '#00ff00',
+            750: '#0000ff'
+        },
+        condition: {
+            'excellent': '#00ff00',
+            'good': '#88ff00',
+            'satisfactory': '#ffff00',
+            'poor': '#ff8800',
+            'critical': '#ff0000'
+        }
+    };
+    
+    const map = L.map('map').setView(MAP_CONFIG.center, MAP_CONFIG.zoom);
+    L.tileLayer(MAP_CONFIG.tileLayer.url, {
+        attribution: MAP_CONFIG.tileLayer.attribution,
+        maxZoom: MAP_CONFIG.tileLayer.maxZoom
+    }).addTo(map);
+    
+    const state = {
+        lines: [],
+        linesData: [],
+        markers: [],
+        currentColorScheme: 'voltage'
+    };
+    
+    const utils = {
+        getMaintenanceColor(dateString) {
+            const date = new Date(dateString);
+            const now = new Date();
+            const diffTime = Math.abs(now - date);
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+            
+            if (diffDays < 30) return '#00ff00';
+            if (diffDays < 90) return '#88ff00';
+            if (diffDays < 180) return '#ffff00';
+            if (diffDays < 365) return '#ff8800';
+            return '#ff0000';
+        },
+        
+        getLineColor(lineData, colorBy) {
+            if (colorBy === 'voltage') {
+                return COLOR_SCHEMES.voltage[lineData.voltage] || '#000000';
+            }
+            if (colorBy === 'condition') {
+                return COLOR_SCHEMES.condition[lineData.condition] || '#000000';
+            }
+            if (colorBy === 'maintenance') {
+                return this.getMaintenanceColor(lineData.last_maintenance);
+            }
+            return '#000000';
+        },
+        
+        showError(message) {
+            const errorDiv = document.getElementById('error');
+            errorDiv.textContent = `Ошибка: ${message}`;
+            errorDiv.style.display = 'block';
+            setTimeout(() => {
+                errorDiv.style.display = 'none';
+            }, 5000);
+        },
+        
+        showLoading(show) {
+            document.getElementById('loading').style.display = show ? 'block' : 'none';
+        }
+    };
+    
+    const mapFunctions = {
+        clearMap() {
+            state.lines.forEach(line => map.removeLayer(line));
+            state.markers.forEach(marker => map.removeLayer(marker));
+            state.lines = [];
+            state.markers = [];
+        },
+        
+        drawLines(data) {
+            this.clearMap();
+            
+            data.forEach((lineData, index) => {
+                const color = utils.getLineColor(lineData, state.currentColorScheme);
+                
+                const line = L.polyline(
+                    [lineData.start, lineData.end],
+                    {
+                        color: color,
+                        weight: 4,
+                        opacity: 0.8
+                    }
+                ).addTo(map);
+                
+                line._lineData = lineData;
+                
+                line.on('click', function(e) {
+                    e.originalEvent.stopPropagation();
+                    uiFunctions.showInfo(this._lineData);
+                });
+                
+                state.lines.push(line);
+                
+                const startMarker = L.marker(lineData.start).addTo(map);
+                const endMarker = L.marker(lineData.end).addTo(map);
+                state.markers.push(startMarker, endMarker);
+            });
+        },
+        
+        updateLineColors(colorBy) {
+            state.currentColorScheme = colorBy;
+            state.lines.forEach((line, index) => {
+                const lineData = state.linesData[index];
+                const newColor = utils.getLineColor(lineData, colorBy);
+                line.setStyle({ color: newColor });
+            });
+            uiFunctions.updateLegend(colorBy);
+        }
+    };
+    
+    const uiFunctions = {
+        showInfo(lineData) {
+            const panel = document.getElementById('infoPanel');
+            panel.innerHTML = `
+                <h3>${lineData.name}</h3>
+                <p><strong>Напряжение:</strong> ${lineData.voltage_display}</p>
+                <p><strong>Состояние:</strong> ${lineData.condition_display}</p>
+                <p><strong>Последнее обслуживание:</strong> ${lineData.last_maintenance}</p>
+                <p><strong>Дней с обслуживания:</strong> ${lineData.maintenance_days_ago}</p>
+            `;
+            panel.style.display = 'block';
+        },
+        
+        updateLegend(colorBy) {
+            const legend = document.getElementById('legend');
+            let html = '<div class="legend-title">Легенда</div>';
+            
+            if (colorBy === 'voltage') {
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff0000;"></span>110 кВ</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff8800;"></span>220 кВ</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ffff00;"></span>330 кВ</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #00ff00;"></span>500 кВ</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #0000ff;"></span>750 кВ</div>';
+            } else if (colorBy === 'condition') {
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #00ff00;"></span>Отличное</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #88ff00;"></span>Хорошее</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ffff00;"></span>Удовлетворительное</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff8800;"></span>Плохое</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff0000;"></span>Критическое</div>';
+            } else if (colorBy === 'maintenance') {
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #00ff00;"></span>&lt; 30 дней</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #88ff00;"></span>30-90 дней</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ffff00;"></span>90-180 дней</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff8800;"></span>180-365 дней</div>';
+                html += '<div class="legend-item"><span class="legend-color" style="background-color: #ff0000;"></span>&gt; 365 дней</div>';
+            }
+            
+            legend.innerHTML = html;
+        }
+    };
+    
+    const apiFunctions = {
+        async loadLines() {
+            try {
+                utils.showLoading(true);
+                const response = await fetch('{% url "map_app:lines_api" %}');
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                state.linesData = data.lines;
+                mapFunctions.drawLines(data.lines);
+            } catch (error) {
+                console.error('Ошибка загрузки данных:', error);
+                utils.showError('Не удалось загрузить данные. Попробуйте обновить страницу.');
+            } finally {
+                utils.showLoading(false);
+            }
+        }
+    };
+    
+    document.addEventListener('DOMContentLoaded', () => {
+        uiFunctions.updateLegend('voltage');
+        apiFunctions.loadLines();
+        
+        document.getElementById('colorBy').addEventListener('change', (e) => {
+            mapFunctions.updateLineColors(e.target.value);
+        });
+        
+        map.on('click', (e) => {
+            const target = e.originalEvent.target;
+            if (target && !target.closest('.leaflet-interactive')) {
+                document.getElementById('infoPanel').style.display = 'none';
+            }
+        });
+    });
+})();
+</script>
+{% endblock %}
